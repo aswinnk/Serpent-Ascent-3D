@@ -195,6 +195,27 @@ export class PawnController {
     this.slotTargetOffset.copy(_slotOffset);
   }
 
+  public snapToTile(tile: number, slotIndex = 0, totalOnTile = 1): void {
+    this.hopActive = false;
+    this.pathActive = false;
+    this.pathCurve = null;
+    this.onHopComplete = null;
+    this.onPathComplete = null;
+    this.tile = tile;
+    this.bodyPivot.rotation.set(0, 0, 0);
+    this.bodyPivot.scale.set(1, 1, 1);
+
+    tileToWorldPos(tile, this.baseRestPos, this.id);
+    if (tile > 0) {
+      getTileSlotOffset(slotIndex, totalOnTile, _slotOffset);
+    } else {
+      _slotOffset.set(0, 0, 0);
+    }
+    this.slotTargetOffset.copy(_slotOffset);
+    this.slotCurrentOffset.copy(_slotOffset);
+    this.group.position.copy(this.baseRestPos).add(_slotOffset);
+  }
+
   public triggerBumpRecoil(awayFrom: THREE.Vector3): void {
     this.bumpDir.subVectors(this.group.position, awayFrom);
     this.bumpDir.y = 0;

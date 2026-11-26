@@ -1,8 +1,11 @@
 import React from 'react';
-import { Code2, Home, Play, RotateCcw, Trophy } from 'lucide-react';
+import { Code2, Home, LogOut, Play, RotateCcw, Trophy } from 'lucide-react';
 import { GameSnapshot } from '../game/types';
 
 interface PauseModalProps {
+  isOnline: boolean;
+  isHost: boolean;
+  roomCode: string | null;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
@@ -10,6 +13,9 @@ interface PauseModalProps {
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
+  isOnline,
+  isHost,
+  roomCode,
   onResume,
   onRestart,
   onMainMenu,
@@ -18,9 +24,13 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   return (
     <div className="fixed inset-0 z-30 bg-[#0d0b09]/78 flex items-center justify-center p-4">
       <div className="w-full max-w-[380px] bg-[#181410] border border-[#d4af37]/30 rounded-xl p-6 shadow-2xl">
-        <h2 className="font-display text-2xl font-bold text-[#f5efe6] mb-1">Match Paused</h2>
+        <h2 className="font-display text-2xl font-bold text-[#f5efe6] mb-1">
+          {isOnline ? 'Online Match Menu' : 'Match Paused'}
+        </h2>
         <p className="text-xs text-[#a89b89] mb-6">
-          Press Esc or Start to resume · WASD / Stick orbits camera
+          {isOnline
+            ? `Room ${roomCode ?? ''} stays synced live while this menu is open.`
+            : 'Press Esc or Start to resume · WASD / Stick orbits camera'}
         </p>
 
         <div className="space-y-2.5">
@@ -33,14 +43,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <span>Resume Match</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onRestart}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#241e18] hover:bg-[#2f271f] border border-white/10 text-[#efe6d6] font-medium text-sm transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>Restart Match</span>
-          </button>
+          {(!isOnline || isHost) && (
+            <button
+              type="button"
+              onClick={onRestart}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#241e18] hover:bg-[#2f271f] border border-white/10 text-[#efe6d6] font-medium text-sm transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Restart Match</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -56,8 +68,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             onClick={onMainMenu}
             className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-transparent hover:bg-white/5 border border-white/10 text-[#b8ab99] font-medium text-sm transition-colors cursor-pointer"
           >
-            <Home className="w-4 h-4" />
-            <span>Title Screen</span>
+            {isOnline ? <LogOut className="w-4 h-4" /> : <Home className="w-4 h-4" />}
+            <span>{isOnline ? 'Leave Room' : 'Title Screen'}</span>
           </button>
         </div>
       </div>
@@ -67,12 +79,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
 interface VictoryModalProps {
   snapshot: GameSnapshot;
+  isOnline: boolean;
+  isHost: boolean;
   onPlayAgain: () => void;
   onMainMenu: () => void;
 }
 
 export const VictoryModal: React.FC<VictoryModalProps> = ({
   snapshot,
+  isOnline,
+  isHost,
   onPlayAgain,
   onMainMenu,
 }) => {
@@ -137,22 +153,30 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           </div>
         </div>
 
+        {isOnline && !isHost && (
+          <p className="text-xs text-center text-[#b8ab99] mb-3">
+            Waiting for host to start a rematch...
+          </p>
+        )}
+
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onPlayAgain}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#d4af37] hover:bg-[#e1be4d] text-[#14100c] font-semibold text-sm transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>Play Again</span>
-          </button>
+          {(!isOnline || isHost) && (
+            <button
+              type="button"
+              onClick={onPlayAgain}
+              className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#d4af37] hover:bg-[#e1be4d] text-[#14100c] font-semibold text-sm transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Play Again</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onMainMenu}
             className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#241e18] hover:bg-[#2f271f] border border-white/10 text-[#efe6d6] font-medium text-sm transition-colors cursor-pointer"
           >
-            <Home className="w-4 h-4" />
-            <span>Title Screen</span>
+            {isOnline ? <LogOut className="w-4 h-4" /> : <Home className="w-4 h-4" />}
+            <span>{isOnline ? 'Leave Room' : 'Title Screen'}</span>
           </button>
         </div>
       </div>

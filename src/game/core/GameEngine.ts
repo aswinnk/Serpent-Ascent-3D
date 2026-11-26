@@ -14,6 +14,10 @@ import { CollisionSystem } from '../systems/CollisionSystem';
 import { InputManager } from '../systems/InputManager';
 import { ParticleSystem } from '../systems/ParticleSystem';
 import {
+  OnlineRollEvent,
+  OnlineRoomState,
+} from '../network/MultiplayerTypes';
+import {
   CameraMode,
   GamePhase,
   GameSnapshot,
@@ -23,6 +27,11 @@ import {
   TurnEventBanner,
   TurnPhase,
 } from '../types';
+
+export interface OnlineEngineHooks {
+  onRequestRoll: (power: number) => void;
+  onAnimComplete: (eventId: number) => void;
+}
 
 export interface GameEngineCallbacks {
   onSnapshot: (snapshot: GameSnapshot) => void;
@@ -97,6 +106,18 @@ export class GameEngine {
   private pendingTransitionTimer = 0;
   private botThinkTimer = 0;
   private victoryConfettiTimer = 0;
+
+  // Online multiplayer sync state
+  private isOnline = false;
+  private roomCode: string | null = null;
+  private localPlayerId: number | null = null;
+  private hostPlayerId: number | null = null;
+  private awaitingServerRoll = false;
+  private onlineTurnLocked = false;
+  private lastProcessedOnlineEventId = 0;
+  private activeOnlineEventId: number | null = null;
+  private pendingOnlineRoom: OnlineRoomState | null = null;
+  private onlineHooks: OnlineEngineHooks | null = null;
 
   // Loop & lifecycle
   private frameId = 0;
@@ -238,6 +259,7 @@ export class GameEngine {
 
   public startNewMatch(configs: PlayerSetupConfig[]): void {
     this.audioManager.playUiClick();
+    this.clearOnlineState();
     this.rebuildPlayers(configs);
     this.gamePhase = GamePhase.Playing;
     this.turnPhase = TurnPhase.WaitingForRoll;
@@ -256,8 +278,151 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
+  /**
+   * Starts or resyncs a live online room match across multiple devices using the server's authoritative state.
+   */
+  public startOnlineMatch(
+    room: OnlineRoomState,
+    localPlayerId: number,
+    hooks: OnlineEngineHooks,
+  ): void {
+    this.audioManager.playUiClick();
+    this.isOnline = true;
+    this.roomCode = room.code;
+    this.localPlayerId = localPlayerId;
+    this.hostPlayerId = room.hostPlayerId;
+    this.onlineHooks = hooks;
+    this.awaitingServerRoll = false;
+    this.onlineTurnLocked = room.turnLocked;
+    this.lastProcessedOnlineEventId = room.eventSeq;
+    this.activeOnlineEventId = null;
+    this.pendingOnlineRoom = null;
+
+    const configs: PlayerSetupConfig[] = room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      type: p.isBot ? PlayerType.Bot : PlayerType.Human,
+      paletteIndex: p.paletteIndex,
+    }));
+    this.rebuildPlayers(configs);
+
+    // Apply authoritative tiles & stats (supports both fresh start and mid-game reconnect!)
+    this.applyAuthoritativeRoomData(room, true);
+
+    this.gamePhase = room.status === 'VICTORY' ? GamePhase.Victory : GamePhase.Playing;
+    this.turnPhase = TurnPhase.WaitingForRoll;
+    this.chargeProgress = 0;
+    this.uiCharging = false;
+    this.earnedBonusTurn = false;
+    this.stepQueue = [];
+    this.botThinkTimer = 0;
+    this.boardWorld.setPreviewTile(null);
+    this.syncActivePawnHighlights();
+
+    const active = this.players[this.activePlayerIndex];
+    if (this.gamePhase === GamePhase.Playing && active) {
+      const isMe = active.id === this.localPlayerId;
+      this.showBanner(
+        'info',
+        `Room ${room.code} Synced`,
+        isMe ? 'Your turn — hold Space, A, or Roll' : `Waiting for ${active.name} to roll`,
+      );
+    }
+    this.emitSnapshot(true);
+  }
+
+  /**
+   * Plays an authoritative server-broadcast dice roll & move sequence deterministically on this client.
+   */
+  public applyOnlineRollEvent(event: OnlineRollEvent, latestRoom: OnlineRoomState): void {
+    if (!this.isOnline || this.roomCode !== latestRoom.code) return;
+    if (event.eventId <= this.lastProcessedOnlineEventId) return; // Idempotent guard
+
+    this.lastProcessedOnlineEventId = event.eventId;
+    this.activeOnlineEventId = event.eventId;
+    this.pendingOnlineRoom = latestRoom;
+    this.awaitingServerRoll = false;
+    this.onlineTurnLocked = true;
+    this.uiCharging = false;
+    this.chargeProgress = 0;
+
+    // Ensure active index matches the rolling player for the animation
+    const rollerIdx = this.players.findIndex((p) => p.id === event.playerId);
+    if (rollerIdx !== -1) {
+      this.activePlayerIndex = rollerIdx;
+      this.syncActivePawnHighlights();
+    }
+
+    this.turnPhase = TurnPhase.DiceRolling;
+    const active = this.players[this.activePlayerIndex];
+    if (active) {
+      active.turnsTaken += 1;
+    }
+
+    this.diceController.throwDice(
+      event.power,
+      this.speedMultiplier,
+      (rolledValue) => {
+        this.onDiceSettled(rolledValue);
+      },
+      event.rolledValue,
+      event.throwSeed,
+    );
+    this.emitSnapshot(true);
+  }
+
+  /**
+   * Reconciles live presence, host transfer, or unlocked turn state pushed by the server.
+   */
+  public reconcileOnlineRoom(room: OnlineRoomState): void {
+    if (!this.isOnline || this.roomCode !== room.code) return;
+    this.hostPlayerId = room.hostPlayerId;
+    this.onlineTurnLocked = room.turnLocked;
+
+    // Always sync player connection indicators immediately
+    room.players.forEach((rp) => {
+      const local = this.players.find((p) => p.id === rp.id);
+      if (local) {
+        local.connected = rp.connected;
+        local.name = rp.name;
+      }
+    });
+
+    // If no animation is currently playing, reconcile full authoritative board state
+    const isAnimatingNow =
+      this.turnPhase !== TurnPhase.WaitingForRoll &&
+      this.turnPhase !== TurnPhase.ChargingRoll;
+
+    if (!isAnimatingNow && this.activeOnlineEventId === null) {
+      if (room.eventSeq > this.lastProcessedOnlineEventId) {
+        this.lastProcessedOnlineEventId = room.eventSeq;
+        this.applyAuthoritativeRoomData(room, true);
+      } else {
+        this.activePlayerIndex = room.activePlayerIndex;
+        this.turnNumber = room.turnNumber;
+        this.lastDiceValue = room.lastDiceValue;
+        this.winnerId = room.winnerId;
+      }
+      if (room.status === 'VICTORY' && this.gamePhase !== GamePhase.Victory) {
+        this.gamePhase = GamePhase.Victory;
+      }
+      this.syncActivePawnHighlights();
+    } else if (this.pendingOnlineRoom) {
+      this.pendingOnlineRoom = room;
+    }
+
+    this.emitSnapshot(true);
+  }
+
+  public clearAwaitingServerRoll(): void {
+    if (!this.awaitingServerRoll) return;
+    this.awaitingServerRoll = false;
+    this.emitSnapshot(true);
+  }
+
   public returnToTitle(): void {
     this.audioManager.playUiClick();
+    this.clearOnlineState();
     this.gamePhase = GamePhase.Title;
     this.turnPhase = TurnPhase.WaitingForRoll;
     this.uiCharging = false;
@@ -265,6 +430,61 @@ export class GameEngine {
     this.banner = null;
     this.boardWorld.setPreviewTile(null);
     this.emitSnapshot(true);
+  }
+
+  private clearOnlineState(): void {
+    this.isOnline = false;
+    this.roomCode = null;
+    this.localPlayerId = null;
+    this.hostPlayerId = null;
+    this.awaitingServerRoll = false;
+    this.onlineTurnLocked = false;
+    this.lastProcessedOnlineEventId = 0;
+    this.activeOnlineEventId = null;
+    this.pendingOnlineRoom = null;
+    this.onlineHooks = null;
+  }
+
+  private applyAuthoritativeRoomData(room: OnlineRoomState, snapPawns: boolean): void {
+    this.activePlayerIndex = room.activePlayerIndex;
+    this.turnNumber = room.turnNumber;
+    this.lastDiceValue = room.lastDiceValue;
+    this.winnerId = room.winnerId;
+
+    room.players.forEach((rp, idx) => {
+      const local = this.players[idx];
+      if (!local) return;
+      local.name = rp.name;
+      local.connected = rp.connected;
+      local.tile = rp.tile;
+      local.score = rp.score;
+      local.laddersClimbed = rp.laddersClimbed;
+      local.snakesHit = rp.snakesHit;
+      local.sixesRolled = rp.sixesRolled;
+      local.turnsTaken = rp.turnsTaken;
+      local.bumpsCaused = rp.bumpsCaused;
+    });
+
+    if (snapPawns) {
+      const tileGroups = new Map<number, number[]>();
+      this.players.forEach((p, idx) => {
+        if (p.tile > 0) {
+          const arr = tileGroups.get(p.tile) ?? [];
+          arr.push(idx);
+          tileGroups.set(p.tile, arr);
+        }
+      });
+      this.players.forEach((p, idx) => {
+        const pawn = this.pawns[idx];
+        if (!pawn) return;
+        if (p.tile <= 0) {
+          pawn.snapToTile(0, 0, 1);
+        } else {
+          const group = tileGroups.get(p.tile) ?? [idx];
+          pawn.snapToTile(p.tile, group.indexOf(idx), group.length);
+        }
+      });
+    }
   }
 
   public togglePause(): void {
@@ -339,6 +559,7 @@ export class GameEngine {
         name: cfg.name.trim() || `Player ${idx + 1}`,
         type: cfg.type,
         palette,
+        connected: true,
         tile: 0,
         score: 0,
         laddersClimbed: 0,
@@ -355,6 +576,10 @@ export class GameEngine {
     if (this.gamePhase !== GamePhase.Playing) return false;
     const active = this.players[this.activePlayerIndex];
     if (!active || active.type !== PlayerType.Human) return false;
+    if (this.isOnline) {
+      if (active.id !== this.localPlayerId) return false;
+      if (this.awaitingServerRoll || this.onlineTurnLocked) return false;
+    }
     return (
       this.turnPhase === TurnPhase.WaitingForRoll ||
       this.turnPhase === TurnPhase.ChargingRoll
@@ -372,6 +597,17 @@ export class GameEngine {
   }
 
   private executeDiceThrow(power: number): void {
+    if (this.isOnline) {
+      // Send roll request to authoritative server; server broadcasts seeded roll event to all systems
+      this.awaitingServerRoll = true;
+      this.turnPhase = TurnPhase.WaitingForRoll;
+      this.chargeProgress = 0;
+      this.uiCharging = false;
+      this.onlineHooks?.onRequestRoll(power);
+      this.emitSnapshot(true);
+      return;
+    }
+
     this.turnPhase = TurnPhase.DiceRolling;
     this.chargeProgress = 0;
     const active = this.players[this.activePlayerIndex];
@@ -523,6 +759,15 @@ export class GameEngine {
         },
       );
       this.showBanner('victory', `${player.name} Reaches 100`, `Final Score: ${player.score}`);
+      if (this.isOnline && this.activeOnlineEventId !== null) {
+        const doneId = this.activeOnlineEventId;
+        this.activeOnlineEventId = null;
+        if (this.pendingOnlineRoom) {
+          this.applyAuthoritativeRoomData(this.pendingOnlineRoom, false);
+          this.pendingOnlineRoom = null;
+        }
+        this.onlineHooks?.onAnimComplete(doneId);
+      }
       this.emitSnapshot(true);
       return;
     }
@@ -628,6 +873,26 @@ export class GameEngine {
   }
 
   private advanceToNextTurn(): void {
+    if (this.isOnline) {
+      const doneEventId = this.activeOnlineEventId;
+      this.activeOnlineEventId = null;
+      if (this.pendingOnlineRoom) {
+        this.applyAuthoritativeRoomData(this.pendingOnlineRoom, false);
+        this.pendingOnlineRoom = null;
+      } else if (!this.earnedBonusTurn) {
+        this.activePlayerIndex = (this.activePlayerIndex + 1) % this.players.length;
+        if (this.activePlayerIndex === 0) this.turnNumber += 1;
+      }
+      this.earnedBonusTurn = false;
+      this.turnPhase = TurnPhase.WaitingForRoll;
+      this.syncActivePawnHighlights();
+      if (doneEventId !== null) {
+        this.onlineHooks?.onAnimComplete(doneEventId);
+      }
+      this.emitSnapshot(true);
+      return;
+    }
+
     if (!this.earnedBonusTurn) {
       this.activePlayerIndex = (this.activePlayerIndex + 1) % this.players.length;
       if (this.activePlayerIndex === 0) {
@@ -783,9 +1048,10 @@ export class GameEngine {
         }
       }
 
-      // AI Bot auto-roll after natural pacing delay
+      // AI Bot auto-roll after natural pacing delay (local mode only; server drives bots in online rooms)
       const activePlayer = this.players[this.activePlayerIndex];
       if (
+        !this.isOnline &&
         activePlayer &&
         activePlayer.type === PlayerType.Bot &&
         this.turnPhase === TurnPhase.WaitingForRoll
@@ -798,6 +1064,14 @@ export class GameEngine {
       }
 
       // Turn transition delay
+      if (this.turnPhase === TurnPhase.TurnTransition) {
+        this.pendingTransitionTimer -= dt;
+        if (this.pendingTransitionTimer <= 0) {
+          this.advanceToNextTurn();
+        }
+      }
+    } else if (this.isOnline && this.gamePhase === GamePhase.Paused) {
+      // Keep synced online animations progressing even while the local pause menu is open
       if (this.turnPhase === TurnPhase.TurnTransition) {
         this.pendingTransitionTimer -= dt;
         if (this.pendingTransitionTimer <= 0) {
@@ -832,7 +1106,7 @@ export class GameEngine {
     }
 
     // 2. Step 3D physics, pawns, board ambient animations, and particles
-    if (this.gamePhase !== GamePhase.Paused) {
+    if (this.gamePhase !== GamePhase.Paused || this.isOnline) {
       this.diceController.update(dt, this.elapsed, this.collisionSystem, this.speedMultiplier);
       for (let i = 0; i < this.pawns.length; i++) {
         this.pawns[i].update(dt, this.elapsed);
@@ -911,6 +1185,11 @@ export class GameEngine {
       banner: this.banner ? { ...this.banner } : null,
       winnerId: this.winnerId,
       turnNumber: this.turnNumber,
+      isOnline: this.isOnline,
+      roomCode: this.roomCode,
+      localPlayerId: this.localPlayerId,
+      hostPlayerId: this.hostPlayerId,
+      awaitingServerRoll: this.awaitingServerRoll,
     });
   }
 

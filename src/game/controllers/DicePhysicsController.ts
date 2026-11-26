@@ -136,37 +136,45 @@ export class DicePhysicsController {
 
   /**
    * Launches the 3D die across the board with physical velocity and spin scaled by charge power.
+   * When throwSeed is provided (online multiplayer), every connected device sees the exact same tumble.
    */
   public throwDice(
     power: number,
     speedMultiplier: number,
     onSettled: (value: number) => void,
     forcedValue?: number,
+    throwSeed?: number,
   ): number {
-    const value = forcedValue ?? (Math.floor(Math.random() * 6) + 1);
+    let seedState = throwSeed ? (throwSeed >>> 0) : (Math.floor(Math.random() * 0xffffffff) >>> 0);
+    const nextRand = (): number => {
+      seedState = (1664525 * seedState + 1013904223) >>> 0;
+      return seedState / 0xffffffff;
+    };
+
+    const value = forcedValue ?? (Math.floor(nextRand() * 6) + 1);
     this.rolledValue = value;
     this.onRollSettled = onSettled;
     this.state = 'rolling';
     this.rollElapsed = 0;
     this.settleElapsed = 0;
-    this.finalYaw = Math.random() * Math.PI * 2;
+    this.finalYaw = nextRand() * Math.PI * 2;
 
     const p = 0.35 + Math.max(0, Math.min(1, power)) * 0.65;
-    const sideStart = (Math.random() - 0.5) * 3.6;
+    const sideStart = (nextRand() - 0.5) * 3.6;
 
     // Launch from near front rim toward the center of the board
     this.group.position.set(sideStart, TILE_TOP_Y + 2.6 + p * 0.8, BOARD_HALF - 1.4);
     this.velocity.set(
-      (-sideStart * 0.65 + (Math.random() - 0.5) * 3.8) * (0.85 + p * 0.45),
+      (-sideStart * 0.65 + (nextRand() - 0.5) * 3.8) * (0.85 + p * 0.45),
       2.6 + p * 2.2,
       -(5.2 + p * 5.8),
     );
     this.velocity.multiplyScalar(speedMultiplier === 2 ? 1.2 : 1.0);
 
     this.angularVelocity.set(
-      (Math.random() > 0.5 ? 1 : -1) * (10 + p * 12),
-      (Math.random() - 0.5) * 14,
-      (Math.random() > 0.5 ? 1 : -1) * (9 + p * 11),
+      (nextRand() > 0.5 ? 1 : -1) * (10 + p * 12),
+      (nextRand() - 0.5) * 14,
+      (nextRand() > 0.5 ? 1 : -1) * (9 + p * 11),
     );
 
     return value;

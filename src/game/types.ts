@@ -48,6 +48,7 @@ export interface PlayerState {
   name: string;
   type: PlayerType;
   palette: PlayerPalette;
+  connected: boolean;
   tile: number; // 0 = off-board staging, 1..100 = board squares
   score: number;
   laddersClimbed: number;
@@ -86,4 +87,9 @@ export interface GameSnapshot {
   banner: TurnEventBanner | null;
   winnerId: number | null;
   turnNumber: number;
+  isOnline: boolean;
+  roomCode: string | null;
+  localPlayerId: number | null;
+  hostPlayerId: number | null;
+  awaitingServerRoll: boolean;
 }

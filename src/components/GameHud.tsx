@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Camera,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   FastForward,
   Gamepad2,
   Pause,
@@ -117,24 +119,45 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onTogglePause,
 }) => {
+  const [copiedCode, setCopiedCode] = useState(false);
+
   const activePlayer = snapshot.players[snapshot.activePlayerIndex];
-  const isHumanTurn = activePlayer?.type === PlayerType.Human;
+  const isMyTurn = snapshot.isOnline
+    ? activePlayer?.id === snapshot.localPlayerId
+    : activePlayer?.type === PlayerType.Human;
+
   const canRoll =
-    isHumanTurn &&
+    isMyTurn &&
+    !snapshot.awaitingServerRoll &&
     (snapshot.turnPhase === TurnPhase.WaitingForRoll ||
       snapshot.turnPhase === TurnPhase.ChargingRoll);
   const isCharging = snapshot.turnPhase === TurnPhase.ChargingRoll;
 
   const statusText = (() => {
     if (!activePlayer) return '';
+    if (snapshot.awaitingServerRoll) return 'Syncing Roll...';
     if (snapshot.turnPhase === TurnPhase.ChargingRoll) return 'Release to Throw';
     if (snapshot.turnPhase === TurnPhase.DiceRolling) return 'Dice Rolling';
     if (snapshot.turnPhase === TurnPhase.PawnMoving) return 'Moving Pawn';
     if (snapshot.turnPhase === TurnPhase.TriggerClimb) return 'Climbing Ladder';
     if (snapshot.turnPhase === TurnPhase.TriggerSlide) return 'Serpent Descent';
     if (activePlayer.type === PlayerType.Bot) return `${activePlayer.name} Thinking`;
+    if (snapshot.isOnline && !isMyTurn) return `Waiting for ${activePlayer.name}`;
     return 'Hold or Click to Roll';
   })();
+
+  const handleCopyRoomCode = () => {
+    if (!snapshot.roomCode || !navigator.clipboard) return;
+    navigator.clipboard
+      .writeText(snapshot.roomCode)
+      .then(() => {
+        setCopiedCode(true);
+        window.setTimeout(() => setCopiedCode(false), 1600);
+      })
+      .catch(() => {
+        // ignore clipboard error
+      });
+  };
 
   const bannerBorderColor = (() => {
     switch (snapshot.banner?.kind) {
@@ -159,6 +182,11 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0 overflow-x-auto">
             {snapshot.players.map((player, idx) => {
               const isActive = idx === snapshot.activePlayerIndex;
+              const isMe = snapshot.isOnline && player.id === snapshot.localPlayerId;
+              const isOffline =
+                snapshot.isOnline &&
+                player.type === PlayerType.Human &&
+                !player.connected;
               return (
                 <div
                   key={player.id}
@@ -175,8 +203,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                       aria-hidden="true"
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#f5efe6] truncate">
-                        {player.name}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold text-[#f5efe6] truncate">
+                          {player.name}
+                        </span>
+                        {isMe && (
+                          <span className="text-[10px] font-medium text-[#f3d47a] shrink-0">
+                            You
+                          </span>
+                        )}
+                        {isOffline && (
+                          <span className="text-[10px] font-medium text-[#d67a73] shrink-0">
+                            Offline
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-[#a79a88] tabular-nums whitespace-nowrap">
                         {player.score} pts
@@ -200,16 +240,32 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span className="text-[11px] font-medium text-[#b8ab99] whitespace-nowrap">
               Turn <span className="font-mono text-[#f5efe6] tabular-nums">{snapshot.turnNumber}</span>
             </span>
-            <span className="text-[11px] text-[#8d8170] whitespace-nowrap">
-              {snapshot.connectedGamepadName ? (
-                <span className="inline-flex items-center gap-1 text-[#8ed8b2]">
-                  <Gamepad2 className="w-3 h-3" />
-                  Gamepad
-                </span>
-              ) : (
-                'Local Play'
-              )}
-            </span>
+            {snapshot.isOnline && snapshot.roomCode ? (
+              <button
+                type="button"
+                onClick={handleCopyRoomCode}
+                title="Copy Game Code"
+                className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-[#f3d47a] hover:text-[#ffe494] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <span>Room {snapshot.roomCode}</span>
+                {copiedCode ? (
+                  <Check className="w-3 h-3 text-[#9de3be]" />
+                ) : (
+                  <Copy className="w-3 h-3 opacity-80" />
+                )}
+              </button>
+            ) : (
+              <span className="text-[11px] text-[#8d8170] whitespace-nowrap">
+                {snapshot.connectedGamepadName ? (
+                  <span className="inline-flex items-center gap-1 text-[#8ed8b2]">
+                    <Gamepad2 className="w-3 h-3" />
+                    Gamepad
+                  </span>
+                ) : (
+                  'Local Play'
+                )}
+              </span>
+            )}
           </div>
         </div>
 
